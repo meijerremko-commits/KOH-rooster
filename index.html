@@ -743,7 +743,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script>
 // ===== VERSIE (controleer dit op elk apparaat) =====
-const APP_VERSION = '2.4';
+const APP_VERSION = '2.6';
 document.addEventListener('DOMContentLoaded', () => {
     const dienstenBtn = document.querySelector("button[onclick=\"switchAdminTab('services')\"]");
     if (dienstenBtn && !document.querySelector("button[onclick^=\"switchAdminTab('afs')\"]")) {
@@ -1411,6 +1411,43 @@ db.ref(ANT_PATH).on('value', snap => {
     renderMyAfspraken();
 }, err => console.error('Antwoorden lezen mislukt:', err));
 
+// ===== HERINNERINGEN PER MAIL =====
+let memberHerinnering = {};
+
+function setMyHerinnering(value) {
+    if (!currentUser || !currentUser.id) return;
+    memberHerinnering[currentUser.id] = value;
+    db.ref('rooster/herinneringen/' + currentUser.id).set(value).catch(err => {
+        console.error('Herinnering opslaan mislukt:', err);
+        showModal('Fout', '❌ Opslaan van je herinnering is mislukt. Probeer het opnieuw.', [{ text: 'OK', action: closeModal }]);
+    });
+    renderTeamView();
+}
+
+function renderMyHerinnering() {
+    const maxBox = document.getElementById('myMaxBox');
+    if (!maxBox || !currentUser || !currentUser.id) return;
+    let box = document.getElementById('myHerinneringBox');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'myHerinneringBox';
+        maxBox.insertAdjacentElement('afterend', box);
+    }
+    const huidig = memberHerinnering[currentUser.id] || 'beide';
+    const opties = [['beide', 'herinnering 1 dag én 1 week van tevoren'], ['1', 'herinnering 1 dag van tevoren'], ['7', 'herinnering 1 week van tevoren'], ['geen', 'geen herinnering']]
+        .map(([v, t]) => `<option value="${v}" ${huidig === v ? 'selected' : ''}>${t}</option>`).join('');
+    box.innerHTML = `
+        <div style="margin-top: 10px; padding: 10px; border-radius: 6px; background: #f8fbff; border: 1px solid #ddd;">
+            <label style="font-weight: bold; color: #2B5A7A;">Mail-herinnering voor mijn diensten:</label>
+            <select onchange="setMyHerinnering(this.value)" style="margin-left: 8px; padding: 6px;">${opties}</select>
+        </div>`;
+}
+
+db.ref('rooster/herinneringen').on('value', snap => {
+    memberHerinnering = snap.val() || {};
+    refreshAfterRemoteChange();
+}, err => console.error('Herinneringen lezen mislukt:', err));
+
 // Live luisteren naar wijzigingen
 Object.keys(DATA_PATHS).forEach(key => {
     db.ref(DATA_PATHS[key]).on('value', snap => {
@@ -1434,7 +1471,7 @@ Object.keys(DATA_PATHS).forEach(key => {
         lastSynced[key] = JSON.parse(JSON.stringify(arr)); // echte kopie, geen gedeelde referentie
         if (key === 'team') { allTeam = arr; applyPhones(); }
         else if (key === 'services') allServices = arr;
-        else allBlockouts = arr;
+        else { allBlockouts = arr; checkNieuweBlockouts(arr); }
 
         loadedKeys[key] = true;
         if (!dataReady && Object.values(loadedKeys).every(Boolean)) {
@@ -2231,7 +2268,7 @@ function renderAvailabilityMatrix() {
     const services = allServices
         .filter(s => gekozenMaand ? s.date.slice(0, 7) === gekozenMaand : new Date(s.date + 'T00:00:00') >= today)
         .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
-        .slice(0, gekozenMaand ? 60 : 12);
+        .slice(0, 60);
     if (!services.length) {
         el.innerHTML = '<p style="color: #999;">Geen komende diensten.</p>';
         return;
@@ -2388,6 +2425,32 @@ function matrixPick(key, role, i) {
     renderServicesList();
 }
 
+// Op welke rollen is deze persoon op deze datum ingedeeld?
+function ingedeeldOp(email, date) {
+    const rollen = [];
+    allServices.filter(x => x.date === date).forEach(x => {
+        Object.entries(x.roles || {}).forEach(([r, e]) => {
+            if (e && e.toLowerCase() === (email || '').toLowerCase()) rollen.push(r);
+        });
+    });
+    return rollen;
+}
+
+// Melding als iemand een niet-beschikbaarheid meldt voor een dag waarop hij of zij al is ingedeeld
+function checkNieuweBlockouts(lijst) {
+    const bekend = window._bekendeBlockIds;
+    if (bekend && isAdminSignedIn()) {
+        lijst.filter(b => !bekend.has(b.id)).forEach(b => {
+            const rollen = ingedeeldOp(b.email, b.date);
+            if (!rollen.length) return;
+            const m = allTeam.find(x => x.email && x.email.toLowerCase() === (b.email || '').toLowerCase());
+            const naam = m ? m.name : b.email;
+            showModal('⚠️ Let op', naam + ' heeft ' + formatDutchDate(b.date) + ' niet beschikbaar gemeld. Die persoon staat op die dag ingedeeld als: ' + rollen.join(', ') + '.\n\nReden: ' + (b.reason || '–'), [{ text: 'OK', action: closeModal }]);
+        });
+    }
+    window._bekendeBlockIds = new Set(lijst.map(b => b.id));
+}
+
 // Overzicht: wie heeft wanneer en waarom aangegeven niet te kunnen
 function showBlockoutOverview() {
     const naam = email => {
@@ -2407,7 +2470,7 @@ function showBlockoutOverview() {
             per[datum].forEach(b => {
                 const gemaakt = b.created ? new Date(b.created).toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
                 rijen += `<div style="padding: 6px 8px; margin: 3px 0; border-left: 3px solid #E74C3C; background: #fff5f5; border-radius: 4px;">
-                    <strong>${naam(b.email)}</strong>
+                    <strong>${naam(b.email)}</strong>${ingedeeldOp(b.email, b.date).length ? ' <span style="color: #c0392b; font-size: 12px; font-weight: bold;">⚠️ ingedeeld als ' + ingedeeldOp(b.email, b.date).join(', ') + '</span>' : ''}
                     <div style="font-size: 13px; color: #333;">${b.reason || '–'}</div>
                     ${gemaakt ? `<div style="font-size: 11px; color: #888;">aangegeven op ${gemaakt}</div>` : ''}
                 </div>`;
@@ -3048,6 +3111,7 @@ function renderTeamView() {
         }
     }
     renderMyMax();
+    renderMyHerinnering();
     renderMyAfspraken();
     showTeamTab(currentTeamTab);
 }

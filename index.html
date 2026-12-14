@@ -2231,6 +2231,7 @@ function ensureMatrixBar() {
     const sel = document.createElement('select');
     sel.id = 'matrixMaand';
     sel.style.padding = '8px';
+    sel.onchange = () => renderAvailabilityMatrix();
     const btn = document.createElement('button');
     btn.textContent = '✉️ Mail deze maand';
     btn.style.background = '#27AE60';
@@ -2334,7 +2335,7 @@ function openMatrixPicker(key, role, mode, alle) {
     const toonAlle = alle === true;
     const people = allTeam
         .filter(m => (!m.admin || (m.email || '').toLowerCase() === ADMIN_EMAIL) && m.role && m.role !== 'Pending')
-        .filter(m => toonAlle || kanRol(m, role))
+        .filter(m => toonAlle || m.admin || kanRol(m, role))
         .sort((a, b) => {
             const aM = (a.role === role || a.role === 'Techniek Lead') ? 0 : 1;
             const bM = (b.role === role || b.role === 'Techniek Lead') ? 0 : 1;
